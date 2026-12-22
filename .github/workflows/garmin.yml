@@ -1,0 +1,57 @@
+name: Garmin pull
+
+# Pulls Garmin data, encrypts it, and publishes it as the only file on the
+# garmin-data branch. The dashboard decrypts it on your device.
+
+on:
+  schedule:
+    # Times are UTC
+    - cron: "40 11 * * *"
+    - cron: "40 12 * * *"
+    - cron: "17 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: garmin-pull
+  cancel-in-progress: false
+
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install encryption library
+        run: pip install --quiet cryptography
+
+      - name: Pull and encrypt
+        env:
+          GARMIN_PERSONAL_API_KEY: ${{ secrets.GARMIN_PERSONAL_API_KEY }}
+          DASH_PASSPHRASE: ${{ secrets.DASH_PASSPHRASE }}
+          OUT_FILE: ${{ runner.temp }}/out/garmin.enc.json
+        run: |
+          mkdir -p "${{ runner.temp }}/out"
+          python garmin_pull.py
+
+      - name: Publish to garmin-data branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "${{ runner.temp }}/out"
+          git init -q -b garmin-data
+          git config user.name "garmin-bot"
+          git config user.email "garmin-bot@users.noreply.github.com"
+          git add garmin.enc.json
+          git commit -q -m "Garmin data $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" garmin-data
+          echo "Published."
