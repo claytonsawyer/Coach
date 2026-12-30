@@ -6,9 +6,11 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Coach">
-<meta name="theme-color" content="#0B0F14">
+<meta name="theme-color" content="#080C12">
 <title>Coach — Training Intelligence</title>
-<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='40' fill='%230B0F14'/%3E%3Ctext x='90' y='118' font-size='90' text-anchor='middle' fill='%23E5E7EB' font-family='Inter,-apple-system' font-weight='700'%3EC%3C/text%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
@@ -1045,6 +1047,33 @@ svg.spark { width: 100%; height: 26px; display: block; }
 .m-wrap.enter > *:nth-child(6) { animation-delay: .15s; } .m-wrap.enter > *:nth-child(7) { animation-delay: .18s; }
 .m-wrap.enter > *:nth-child(8) { animation-delay: .21s; } .m-wrap.enter > *:nth-child(n+9) { animation-delay: .24s; }
 @media (prefers-reduced-motion: reduce) { .m-wrap.enter > * { animation: none; } }
+/* ══ Chart + layout pass (Dec 29) ══ */
+:root { --text-dim: #8E8E98; }
+.ch svg { touch-action: pan-y; }
+.ch-x, .ch-y, .ch-tl { font-size: 10.5px; fill: var(--text-dim); font-family: inherit; font-variant-numeric: tabular-nums; }
+.ch-y, .ch-tl { text-anchor: end; }
+.ch-tl { fill: #D4D4D8; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+.ch-grid { stroke: rgba(255,255,255,.07); stroke-width: 1; }
+.ch-target { stroke: #A1A1AA; stroke-dasharray: 4 3; }
+.ch-band { fill: rgba(161,161,170,.13); }
+.ch-hit.line.on { fill: transparent; }
+.ch-hair { stroke: #A1A1AA; stroke-width: 1; opacity: 0; pointer-events: none; }
+.ch-hit.on + .ch-hair { opacity: 1; }
+.ch-hit.on ~ .ch-dot { r: 5; fill-opacity: 1; stroke: var(--surface); stroke-width: 2; }
+.ch-m, .ch-dot, .ch-avg, .ch-target, .ch-grid, .ch text { pointer-events: none; }
+.ch-read { font-size: 12.5px; min-height: 19px; font-variant-numeric: tabular-nums; }
+svg.spark { height: auto; }
+.ch + .g-s { margin-top: 8px; }
+.g-s, .prog-cap, .num-foot { font-size: 12px; }
+.src i.good { display: none; }   /* a source dot now appears only when something is wrong */
+.sec-k { font-size: 17px; font-weight: 600; letter-spacing: -.01em; text-transform: none; color: var(--text); margin: 26px 2px 12px; }
+.wk-table th { font-size: 12px; letter-spacing: 0; text-transform: none; font-weight: 500; }
+.g-k, .session-section-title, .proto-toggle-label { font-size: 12.5px; letter-spacing: 0; text-transform: none; font-weight: 500; }
+.wk-table, .prog-top b, .m-act { font-variant-numeric: tabular-nums; }
+.m-tabs button.on svg { margin: -4px 0; }
+.d-head { letter-spacing: 0; }
+.d-cols .card, .d-cols .hero, .d-cols .m-tiles, .d-cols .m-ai { margin-bottom: 14px !important; }
+button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>
 </head>
 <body class="phone-view">
@@ -1199,17 +1228,78 @@ function fitnessSnapshot(history) {
 // ════════════════════════════════════════════════════════════════════
 //  FETCH DATA
 // ════════════════════════════════════════════════════════════════════
+// ── offline copy: the last good data, kept on this device only ───────
+// While a saved copy is on screen state.ivLive is false. Notes then wait in
+// the pending queue, because an old copy must never overwrite newer notes.
+const DATA_CACHE = 'coach-data-v1';
+state.ivLive = false;
+state.ivSavedAt = null;
+async function keepCopy(name, data) {
+  try {
+    const c = await caches.open(DATA_CACHE);
+    await c.put('./saved-' + name, new Response(JSON.stringify({ at: Date.now(), who: state.athleteId, data })));
+  } catch (e) { /* no storage: the app still works online */ }
+}
+async function savedCopy(name) {
+  try {
+    const hit = await (await caches.open(DATA_CACHE)).match('./saved-' + name);
+    return hit ? await hit.json() : null;
+  } catch (e) { return null; }
+}
+async function dropCopies(...names) {
+  try { const c = await caches.open(DATA_CACHE); for (const n of names) await c.delete('./saved-' + n); } catch (e) {}
+}
+// Weak signal can hang for a minute; give up so the saved copy stands.
+async function fetchJson(url, opts = {}, ms = 20000) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms);
+  try {
+    const r = await fetch(url, { ...opts, signal: ctl.signal });
+    return { ok: r.ok, status: r.status, data: r.ok ? await r.json() : null };
+  } catch (e) {
+    throw new Error(ctl.signal.aborted ? 'connection timed out' : e.message);
+  } finally { clearTimeout(t); }
+}
+async function showSavedIntervals() {
+  const w = await savedCopy('wellness'), a = await savedCopy('activities');
+  if (!w || w.who !== state.athleteId || state.ivLive) return;
+  state.wellness = w.data;
+  state.activities = a && a.who === state.athleteId ? a.data : [];
+  state.ivSavedAt = w.at;
+  calibrateCtl(state.wellness);
+  state.loaded = true; state.error = null;
+  render();
+}
+let ivLoading = false;
 async function fetchData() {
+  if (ivLoading) return;
+  ivLoading = true;
+  try { await fetchIntervals(); } finally { ivLoading = false; }
+}
+// Back online, or app reopened, while showing a saved copy: try again.
+function retryLive() {
+  if (document.hidden || state.ivLive || ivLoading || !state.athleteId || !state.apiKey) return;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) { setTimeout(retryLive, 5000); return; }
+  fetchData(); loadGarmin();
+}
+window.addEventListener('online', retryLive);
+document.addEventListener('visibilitychange', retryLive);
+
+async function fetchIntervals() {
   if (!state.athleteId || !state.apiKey) { state.error = "credentials"; render(); return; }
   const today = new Date();
   const monthAgo = new Date(today.getTime() - 180 * 86400000);
   const fmt = d => d.toISOString().split('T')[0];
   const auth = 'Basic ' + btoa('API_KEY:' + state.apiKey);
 
+  if (!state.loaded) await showSavedIntervals();
+
   try {
-    const wRes = await fetch(`https://intervals.icu/api/v1/athlete/${state.athleteId}/wellness?oldest=${fmt(monthAgo)}&newest=${fmt(today)}`, { headers: { Authorization: auth } });
+    const wRes = await fetchJson(`https://intervals.icu/api/v1/athlete/${state.athleteId}/wellness?oldest=${fmt(monthAgo)}&newest=${fmt(today)}`, { headers: { Authorization: auth } });
     if (!wRes.ok) throw new Error(`Intervals API ${wRes.status} — check athlete ID and API key in settings`);
-    state.wellness = await wRes.json();
+    state.wellness = wRes.data;
+    state.ivLive = true;
+    planRev++;   // the plan is cached by record count; fresh notes must win
+    keepCopy('wellness', state.wellness);
 
     // Expose raw data on window for debugging — open console and type:
     // debugRaw() — shows latest wellness record keys and values
@@ -1232,8 +1322,8 @@ async function fetchData() {
     calibrateCtl(state.wellness);
     console.log(`📊 CTL calibrated — baseline: ${CTL_CONFIG.baseline}, peak: ${CTL_CONFIG.peak}`);
 
-    const aRes = await fetch(`https://intervals.icu/api/v1/athlete/${state.athleteId}/activities?oldest=${fmt(monthAgo)}&newest=${fmt(today)}`, { headers: { Authorization: auth } });
-    if (aRes.ok) state.activities = await aRes.json();
+    const aRes = await fetchJson(`https://intervals.icu/api/v1/athlete/${state.athleteId}/activities?oldest=${fmt(monthAgo)}&newest=${fmt(today)}`, { headers: { Authorization: auth } });
+    if (aRes.ok) { state.activities = aRes.data; keepCopy('activities', state.activities); }
     console.log(`✅ Activities loaded: ${state.activities?.length||0} records.`);
 
     state.loaded = true;
@@ -1262,7 +1352,7 @@ function saveCredentials() {
   if (!aid || !key) { alert('Please fill in both fields'); return; }
   localStorage.setItem('iv_athlete_id', aid);
   localStorage.setItem('iv_api_key', key);
-  state.athleteId = aid; state.apiKey = key; state.error = null;
+  state.athleteId = aid; state.apiKey = key; state.error = null; state.ivLive = false;
   $('#app').innerHTML = '<div class="loading"><span class="spinner"></span>Loading dashboard...</div>';
   fetchData();
 }
@@ -1271,6 +1361,8 @@ function clearCredentials() {
   if (!confirm('Clear saved credentials?')) return;
   localStorage.removeItem('iv_athlete_id');
   localStorage.removeItem('iv_api_key');
+  dropCopies('wellness', 'activities');
+  state.wellness = []; state.activities = []; state.ivLive = false; state.ivSavedAt = null;
   state.athleteId = ''; state.apiKey = ''; state.loaded = false;
   state.error = 'credentials';
   render();
@@ -1441,23 +1533,33 @@ const ghHeaders = (extra = {}) => ({ Authorization: 'Bearer ' + ghToken(), 'X-Gi
 async function fetchGarminBlob() {
   if (ghToken()) {  // API read is never CDN-cached, so a refresh shows up immediately
     try {
-      const r = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/garmin.enc.json?ref=garmin-data&t=${Date.now()}`,
+      const r = await fetchJson(`https://api.github.com/repos/${GH_REPO}/contents/garmin.enc.json?ref=garmin-data&t=${Date.now()}`,
         { headers: ghHeaders({ Accept: 'application/vnd.github.raw+json' }), cache: 'no-store' });
-      if (r.ok) return await r.json();
+      if (r.ok) return r.data;
     } catch (e) { /* fall back */ }
   }
   for (const url of GARMIN_URLS) {
     try {
-      const r = await fetch(url + '?t=' + Date.now(), { cache: 'no-store' });
-      if (r.ok) return await r.json();
+      const r = await fetchJson(url + '?t=' + Date.now(), { cache: 'no-store' });
+      if (r.ok) return r.data;
     } catch (e) { /* try next */ }
   }
   return null;
 }
 
 async function loadGarmin() {
-  if (!state.garmin) state.garminStatus = 'loading';
+  if (!state.garmin) {
+    state.garminStatus = 'loading';
+    const saved = await savedCopy('garmin'), pw = localStorage.getItem('garmin_pass');   // still encrypted on disk
+    if (saved && pw) {
+      try {
+        state.garmin = await decryptGarmin(saved.data, pw);
+        state.garminBlob = saved.data; state.garminStatus = 'ready'; render();
+      } catch (e) { state.garmin = null; }
+    }
+  }
   const blob = await fetchGarminBlob();
+  if (blob) keepCopy('garmin', blob);
   if (!blob) { if (!state.garmin) { state.garminStatus = 'missing'; render(); } return; }
   state.garminBlob = blob;
   const pass = localStorage.getItem('garmin_pass');
@@ -1725,24 +1827,27 @@ const garminReady = () => state.garminStatus === 'ready' && state.garmin;
 if (!window.__chTips) {
   window.__chTips = true;
   const show = e => {
-    const t = e.target.closest && e.target.closest('[data-tip]');
-    if (!t) return;
+    // while a finger drags, events stay on the first bar, so look up the one under it
+    const el = e.type === 'pointermove' ? document.elementFromPoint(e.clientX, e.clientY) : e.target;
+    const t = el && el.closest && el.closest('[data-tip]');
+    if (!t || t.classList.contains('on')) return;
     const c = t.closest('.ch'); if (!c) return;
     c.querySelector('.ch-read').innerHTML = t.dataset.tip;
     c.querySelectorAll('.on').forEach(x => x.classList.remove('on'));
     t.classList.add('on');
   };
   document.addEventListener('pointerover', show);
+  document.addEventListener('pointermove', e => { if (e.pointerType !== 'mouse') show(e); });
   document.addEventListener('click', show);
 }
 
 // ── sports ──────────────────────────────────────────────────────────
 const SPORTS = {
-  run:      { label: 'Run',      color: '#3B82F6' },
-  bike:     { label: 'Bike',     color: '#8B5CF6' },
-  water:    { label: 'Paddle/Surf', color: '#14B8A6' },
-  strength: { label: 'Strength', color: '#E2572B' },
-  moto:     { label: 'Moto',     color: '#EAB308' },
+  run:      { label: 'Run',      color: '#1F6FC8' },
+  bike:     { label: 'Bike',     color: '#A078FA' },
+  water:    { label: 'Paddle/Surf', color: '#01B097' },
+  strength: { label: 'Strength', color: '#F36D38' },
+  moto:     { label: 'Moto',     color: '#8A6508' },
   other:    { label: 'Other',    color: '#71717A' },
 };
 function sportOf(typeKey) {
@@ -1776,64 +1881,105 @@ const pctDelta = (now, base) => base ? Math.round((now - base) / base * 100) : n
 const deltaChip = d => d == null ? '' : `<span class="m-delta ${d >= 0 ? 'up' : 'down'}">${d >= 0 ? '▲' : '▼'} ${Math.abs(d)}%</span>`;
 
 // ── generic SVG charts ──────────────────────────────────────────────
-// bars: [{label, tip, segs:[{v,color}]}]; line: optional overlay values
-function barChart({ bars, height = 120, line = null, lineTip = '', target = null, unit = '', read = '' }) {
-  const W = 340, H = height, padB = 16, padT = 6;
-  const max = Math.max(1, target || 0, ...bars.map(b => b.segs.reduce((s, x) => s + (x.v || 0), 0)), ...(line || []).filter(v => v != null));
-  const bw = W / bars.length;
-  const y = v => H - padB - (v / max) * (H - padB - padT);
-  let svg = '';
-  if (target) svg += `<line x1="0" x2="${W}" y1="${y(target)}" y2="${y(target)}" class="ch-target"/>`;
-  bars.forEach((b, i) => {
-    let acc = 0;
-    const x = i * bw + bw * 0.18, w = bw * 0.64;
-    b.segs.forEach(s => {
-      if (!s.v) return;
-      const y1 = y(acc + s.v), y0 = y(acc);
-      svg += `<rect x="${x.toFixed(1)}" y="${y1.toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(0.5, y0 - y1).toFixed(1)}" rx="2" fill="${s.color}"/>`;
-      acc += s.v;
-    });
-    svg += `<rect class="ch-hit" x="${(i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H - padB}" data-tip="${esc(b.tip)}"/>`;
-    const kk = bars.length <= 14 ? 1 : Math.ceil(bars.length / 8);
-    if (i % kk === 0 && (i === bars.length - 1 || bars.length - 1 - i >= kk / 2 || kk === 1) || (i === bars.length - 1 && i % kk >= kk / 2))
-      svg += `<text x="${(i * bw + bw / 2).toFixed(1)}" y="${H - 3}" class="ch-x">${esc(b.label)}</text>`;
+// Charts are drawn after they are on the page, at their real width, so text
+// and dots are never stretched. yf formats the scale on the left.
+const chDraws = new Map(); let chSeq = 0;
+function chart(height, read, draw) {
+  const id = ++chSeq; chDraws.set(id, draw);
+  const say = String(read).replace(/<[^>]*>/g, '');
+  return `<div class="ch"><div class="ch-read">${read}</div><svg data-ch="${id}" role="img" aria-label="${esc(say)}" style="height:${height}px"></svg></div>`;
+}
+function drawCharts(all) {
+  document.querySelectorAll('svg[data-ch]').forEach(el => {
+    if (el.dataset.w && !all) return;
+    const w = el.clientWidth, draw = chDraws.get(+el.dataset.ch);
+    if (!w || !draw || String(w) === el.dataset.w) return;
+    el.dataset.w = w;
+    el.setAttribute('viewBox', `0 0 ${w} ${el.clientHeight}`);
+    el.innerHTML = draw(w, el.clientHeight);
   });
-  if (line) {
-    const pts = line.map((v, i) => v == null ? null : `${(i * bw + bw / 2).toFixed(1)},${y(v).toFixed(1)}`).filter(Boolean);
-    svg += `<polyline points="${pts.join(' ')}" class="ch-avg"/>`;
+  if (chDraws.size > 80) for (const id of chDraws.keys()) if (!document.querySelector(`svg[data-ch="${id}"]`)) chDraws.delete(id);
+}
+new MutationObserver(() => drawCharts(false)).observe(document.getElementById('app'), { childList: true, subtree: true });
+let chResize; window.addEventListener('resize', () => { clearTimeout(chResize); chResize = setTimeout(() => drawCharts(true), 120); });
+document.addEventListener('toggle', () => drawCharts(true), true);
+
+function ticks(min, max, want = 3) {
+  const raw = (max - min) / want || 1, p = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map(m => m * p).find(x => x >= raw) || raw;
+  const out = []; for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) out.push(+v.toFixed(6));
+  return out;
+}
+// minutes: scale marks land on whole hours, or on 15/30 min for short spans
+function minTicks(min, max) {
+  const step = [15, 30, 60, 120, 180, 240, 300, 600].find(x => (max - min) / x <= 4) || 1200;
+  const out = []; for (let v = 0; v <= max; v += step) out.push(v);
+  return out;
+}
+const fmtHours = v => v === 0 ? '0' : v % 60 ? `${Math.floor(v / 60)}:${String(v % 60).padStart(2, '0')}` : `${v / 60}h`;
+const chGutter = labels => Math.max(16, ...labels.map(l => String(l).length * 6 + 8));
+const chGrid = (tk, y, W, L, yf) => tk.map(v => `<line x1="${L}" x2="${W}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" class="ch-grid"/><text x="${L - 6}" y="${(y(v) + 3.5).toFixed(1)}" class="ch-y">${esc(yf(v))}</text>`).join('');
+const chTarget = (v, y, W, L, label) => v == null ? '' : `<line x1="${L}" x2="${W}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" class="ch-target"/>${label ? `<text x="${W}" y="${(y(v) - 4).toFixed(1)}" class="ch-tl">${esc(label)}</text>` : ''}`;
+// date labels: as many as fit, always the last, never past the edge
+function chX(labels, cx, W, H, L) {
+  const wide = Math.max(...labels.map(l => String(l).length)) * 6 + 12, gap = labels.length > 1 ? cx(1) - cx(0) : W;
+  const every = Math.max(1, Math.ceil(wide / gap)); let out = '', edge = W + 99;
+  for (let i = labels.length - 1; i >= 0; i -= every) {
+    const half = String(labels[i]).length * 3, x = Math.min(W - half, Math.max(L + half - 6, cx(i)));
+    if (x + half + 6 > edge) continue;
+    edge = x - half;
+    out += `<text x="${x.toFixed(1)}" y="${H - 3}" class="ch-x">${esc(labels[i])}</text>`;
   }
-  return `<div class="ch"><div class="ch-read">${read}</div><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px">${svg}</svg></div>`;
+  return out;
 }
 
-// points: [{label, v, tip}]; band [lo, hi]; avg overlay
-function lineChart({ points, height = 120, color = 'var(--primary)', band = null, avg = null, read = '', lowerBetter = false, target = null }) {
-  const W = 340, H = height, padB = 16, padT = 8;
+// bars: [{label, tip, segs:[{v,color}]}]; line: optional overlay values
+function barChart({ bars, height = 120, line = null, target = null, targetLabel = '', read = '', yf = v => String(v), minutes = false, top = 0, step = 0 }) {
+  return chart(height + 14, read, (W, H) => {
+    const padB = 18, padT = 14;
+    const max = Math.max(1, top, target || 0, ...bars.map(b => b.segs.reduce((s, x) => s + (x.v || 0), 0)), ...(line || []).filter(v => v != null));
+    const tk = minutes ? minTicks(0, max) : step ? Array.from({ length: Math.floor(max / step) + 1 }, (_, i) => i * step) : ticks(0, max), f = minutes ? fmtHours : yf;
+    const L = chGutter(tk.map(f)), bw = (W - L) / bars.length;
+    const y = v => H - padB - (v / max) * (H - padB - padT), cx = i => L + i * bw + bw / 2;
+    let svg = chGrid(tk, y, W, L, f);
+    bars.forEach((b, i) => {
+      const w = Math.min(28, bw * 0.68), x = cx(i) - w / 2, on = b.segs.filter(s => s.v); let acc = 0;
+      svg += `<g><rect class="ch-hit" x="${(L + i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H - padB}" data-tip="${esc(b.tip)}"/>`;
+      on.forEach((s, k) => {
+        const y1 = y(acc + s.v), h = Math.max(1, y(acc) - y1 - (k ? 1.5 : 0)), t = k === on.length - 1 ? Math.min(4, h, w / 2) : 0;
+        if (s.color !== 'transparent') svg += `<path class="ch-m" d="M${x.toFixed(1)} ${(y1 + h).toFixed(1)}v${-(h - t).toFixed(1)}q0 ${-t} ${t} ${-t}h${(w - 2 * t).toFixed(1)}q${t} 0 ${t} ${t}v${(h - t).toFixed(1)}z" fill="${s.color}"/>`;
+        acc += s.v;
+      });
+      svg += '</g>';
+    });
+    if (line) svg += `<polyline points="${line.map((v, i) => v == null ? null : `${cx(i).toFixed(1)},${y(v).toFixed(1)}`).filter(Boolean).join(' ')}" class="ch-avg"/>`;
+    return svg + chTarget(target, y, W, L, targetLabel) + chX(bars.map(b => b.label), cx, W, H, L);
+  });
+}
+
+// points: [{label, v, tip}]; band [lo, hi]; avg overlay (then nightly values are dots only)
+function lineChart({ points, height = 120, color = 'var(--accent)', band = null, avg = null, read = '', target = null, targetLabel = '', yf = v => String(v) }) {
   const vals = points.map(p => p.v).filter(v => v != null).concat(band || [], (avg || []).filter(v => v != null), target != null ? [target] : []);
   if (!vals.length) return `<div class="ch"><div class="ch-read">No data yet</div></div>`;
-  let min = Math.min(...vals), max = Math.max(...vals);
-  const pad = (max - min) * 0.15 || 5; min -= pad; max += pad;
-  const step = W / points.length;
-  const x = i => i * step + step / 2;
-  const y = v => H - padB - (v - min) / (max - min) * (H - padB - padT);
-  let svg = '';
-  if (target != null) svg += `<line x1="0" x2="${W}" y1="${y(target).toFixed(1)}" y2="${y(target).toFixed(1)}" class="ch-target"/>`;
-  if (band) svg += `<rect x="0" y="${y(band[1]).toFixed(1)}" width="${W}" height="${(y(band[0]) - y(band[1])).toFixed(1)}" class="ch-band"/>`;
-  const segs = []; let cur = [];
-  points.forEach((p, i) => { if (p.v == null) { if (cur.length) segs.push(cur); cur = []; } else cur.push(`${x(i).toFixed(1)},${y(p.v).toFixed(1)}`); });
-  if (cur.length) segs.push(cur);
-  segs.forEach(s => svg += `<polyline points="${s.join(' ')}" fill="none" stroke="${color}" stroke-width="1.6" stroke-opacity=".55"/>`);
-  if (avg) {
-    const pts = avg.map((v, i) => v == null ? null : `${x(i).toFixed(1)},${y(v).toFixed(1)}`).filter(Boolean);
-    svg += `<polyline points="${pts.join(' ')}" fill="none" stroke="${color}" stroke-width="2.6"/>`;
-  }
-  points.forEach((p, i) => {
-    if (p.v != null) svg += `<circle cx="${x(i).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="2.4" fill="${p.color || color}"/>`;
-    svg += `<rect class="ch-hit" x="${(i * step).toFixed(1)}" y="0" width="${step.toFixed(1)}" height="${H - padB}" data-tip="${esc(p.tip)}"/>`;
-    const kp = Math.ceil(points.length / 6);
-    if ((i % kp === 0 && points.length - 1 - i >= kp / 2) || i === points.length - 1)
-      svg += `<text x="${x(i).toFixed(1)}" y="${H - 3}" class="ch-x">${esc(p.label)}</text>`;
+  return chart(height + 10, read, (W, H) => {
+    const padB = 18, padT = 12;
+    let min = Math.min(...vals), max = Math.max(...vals);
+    const pad = (max - min) * 0.12 || 3; min -= pad; max += pad;
+    const tk = ticks(min, max), L = chGutter(tk.map(yf)), step = (W - L) / points.length;
+    const cx = i => L + i * step + step / 2, y = v => H - padB - (v - min) / (max - min) * (H - padB - padT);
+    let svg = '';
+    if (band) svg += `<rect x="${L}" y="${y(band[1]).toFixed(1)}" width="${W - L}" height="${(y(band[0]) - y(band[1])).toFixed(1)}" class="ch-band"/>`;
+    svg += chGrid(tk, y, W, L, yf);
+    const path = vs => { const segs = []; let cur = []; vs.forEach((v, i) => { if (v == null) { if (cur.length) segs.push(cur); cur = []; } else cur.push(`${cx(i).toFixed(1)},${y(v).toFixed(1)}`); }); if (cur.length) segs.push(cur); return segs.map(q => `<polyline points="${q.join(' ')}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`).join(''); };
+    svg += path(avg || points.map(p => p.v));
+    const r = avg ? 2.2 : points.length > 20 ? 2 : 4;
+    points.forEach((p, i) => {
+      svg += `<g><rect class="ch-hit line" x="${(L + i * step).toFixed(1)}" y="0" width="${step.toFixed(1)}" height="${H - padB}" data-tip="${esc(p.tip)}"/><line class="ch-hair" x1="${cx(i).toFixed(1)}" x2="${cx(i).toFixed(1)}" y1="0" y2="${H - padB}"/>`;
+      if (p.v != null) svg += `<circle class="ch-dot" cx="${cx(i).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${r}" fill="${p.color || color}"${avg ? ' fill-opacity=".55"' : ''}/>`;
+      svg += '</g>';
+    });
+    return svg + chTarget(target, y, W, L, targetLabel) + chX(points.map(p => p.label), cx, W, H, L);
   });
-  return `<div class="ch"><div class="ch-read">${read}</div><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px">${svg}</svg></div>`;
 }
 
 const legend = items => `<div class="ch-legend">${items.map(([c, l]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}</div>`;
@@ -1961,7 +2107,7 @@ function mRecover() {
   const sleepBars = d14.map(d => {
     const x = byD[d] || {}, tot = (x.sleepS || 0) / 3600, deep = (x.deepS || 0) / 3600, rem = (x.remS || 0) / 3600;
     return { label: new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'narrow' }), tip: x.sleepS ? `<b>${shortDate(d)}</b> · ${fmtHm(x.sleepS)} · score ${x.sleepScore ?? '—'} · deep ${fmtHm(x.deepS)} · REM ${fmtHm(x.remS)}` : `<b>${shortDate(d)}</b> · no sleep data`,
-      segs: [{ v: deep, color: '#3B5BDB' }, { v: rem, color: '#A78BFA' }, { v: Math.max(0, tot - deep - rem), color: '#4F8EF7' }] };
+      segs: [{ v: deep, color: '#3D5FD0' }, { v: rem, color: '#199E70' }, { v: Math.max(0, tot - deep - rem), color: '#9085E9' }] };
   });
   const s7 = r.sleep7 ? r.sleep7 / 3600 : null;
   const sleepTake = s7 == null ? '' : s7 >= 7 ? takeaway('good', `Averaging ${fmtHm(r.sleep7)} this week. Protect it.`) : takeaway(s7 < 6 ? 'bad' : 'warn', `Averaging ${fmtHm(r.sleep7)} — ${Math.round((7 - s7) * 60)} min a night short of 7 h. Keep intensity honest and nap when you can.`);
@@ -1974,7 +2120,7 @@ function mRecover() {
   const rhrTake = rhrBase == null ? '' : rhrLast >= rhrBase + 5 ? takeaway('warn', `Resting HR ${rhrLast} — ${Math.round(rhrLast - rhrBase)} above your 30-day average. Often illness, stress or poor sleep coming.`) : takeaway('good', `Resting HR ${rhrLast} bpm, in line with your ${Math.round(rhrBase)} average.`);
 
   // Body Battery range 14 days
-  const bbBars = d14.map(d => { const x = byD[d] || {}; return { label: new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'narrow' }), tip: `<b>${shortDate(d)}</b> · Body Battery ${x.bbMin ?? '—'} → ${x.bbMax ?? '—'}`, segs: [{ v: x.bbMin || 0, color: 'transparent' }, { v: Math.max(0, (x.bbMax || 0) - (x.bbMin || 0)), color: 'var(--teal)' }] }; });
+  const bbBars = d14.map(d => { const x = byD[d] || {}; return { label: new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'narrow' }), tip: `<b>${shortDate(d)}</b> · Body Battery ${x.bbMin ?? '—'} → ${x.bbMax ?? '—'}`, segs: [{ v: x.bbMin || 0, color: 'transparent' }, { v: Math.max(0, (x.bbMax || 0) - (x.bbMin || 0)), color: 'var(--accent)' }] }; });
   const bbLast = lastWith(days, 'bbMax');
 
   return `
@@ -1987,29 +2133,29 @@ function mRecover() {
   <div class="card m-card">
     <div class="m-row"><div class="card-title">HRV · 30 days</div>${pill(`${r.last?.hrv ?? '—'} ms last night`, !r.avg7 || !band ? '' : r.avg7 < band[0] * 0.9 ? 'bad' : r.avg7 < band[0] ? 'warn' : 'good')}</div>
     ${hrvTake}
-    ${lineChart({ points: hrvPts, band, avg: hrvAvg, color: 'var(--green)', read: hrvPts[hrvPts.length - 1].tip, height: 130 })}
-    ${legend([['var(--green)', 'Nightly'], ['rgba(52,211,153,.18)', 'Garmin baseline'], ['var(--green);height:3px', '7-day avg']])}
+    ${lineChart({ points: hrvPts, band, avg: hrvAvg, read: hrvPts[hrvPts.length - 1].tip, height: 130 })}
+    ${legend([['var(--accent);height:3px;vertical-align:3px', '7-day average'], ['var(--accent);width:6px;height:6px;border-radius:50%;opacity:.6;vertical-align:1px', 'Each night'], ['rgba(161,161,170,.22)', 'Your baseline']])}
     ${srcLine('Garmin · baseline from Garmin HRV status')}
   </div>
 
   <div class="card m-card">
     <div class="m-row"><div class="card-title">Sleep · 14 nights</div><div class="card-meta">${r.sleepLast?.sleepScore ? 'score ' + r.sleepLast.sleepScore : ''}</div></div>
     ${sleepTake}
-    ${barChart({ bars: sleepBars, target: 7, read: sleepBars[sleepBars.length - 1].tip, height: 120 })}
-    ${legend([['#3B5BDB', 'Deep'], ['#A78BFA', 'REM'], ['#4F8EF7', 'Light'], ['transparent;border-top:2px dashed var(--text-dim);height:0', '7 h']])}
+    ${barChart({ bars: sleepBars, target: 7, targetLabel: '7h goal', step: 2, yf: v => v ? v + 'h' : '0', read: sleepBars[sleepBars.length - 1].tip, height: 120 })}
+    ${legend([['#3D5FD0', 'Deep'], ['#199E70', 'REM'], ['#9085E9', 'Light']])}
     ${srcLine('Garmin')}
   </div>
 
   <div class="card m-card">
     <div class="m-row"><div class="card-title">Resting heart rate · 30 days</div>${rhrBase != null ? pill(`avg ${Math.round(rhrBase)}`, rhrLast >= rhrBase + 5 ? 'warn' : 'good') : ''}</div>
     ${rhrTake}
-    ${lineChart({ points: rhrPts, color: 'var(--red)', read: rhrPts[rhrPts.length - 1].tip, height: 100 })}
+    ${lineChart({ points: rhrPts, read: rhrPts[rhrPts.length - 1].tip, height: 100 })}
     ${srcLine('Garmin')}
   </div>
 
   <div class="card m-card">
     <div class="m-row"><div class="card-title">Body Battery · 14 days</div><div class="card-meta">${bbLast ? `charged to ${bbLast.bbMax}` : ''}</div></div>
-    ${barChart({ bars: bbBars, read: bbBars[bbBars.length - 1].tip, height: 90 })}
+    ${barChart({ bars: bbBars, top: 100, read: bbBars[bbBars.length - 1].tip, height: 90 })}
     <div class="g-s">Bar runs from the day's low to its high. Charging under 60 overnight is a soft signal to go easier.</div>
     ${srcLine('Garmin')}
   </div>
@@ -2266,9 +2412,9 @@ function heroTrainingFor() {
     <div class="hero-h">${GOAL.name ? esc(GOAL.name) : 'Build the base'}</div>
     <div class="hero-sub">${GOAL.name ? (days != null ? `${days} days to race day` : 'Race date not set') : `No race on the calendar · block ${st.block}, week ${st.week} of ${BLOCK.length} (${st.focus.toLowerCase()})`}</div>
     ${progRow('Plan, this week', `${st.done} of ${st.planned} sessions · ${pp}%`, pp, 'var(--accent)', open.length ? `Open: ${open.slice(0, 4).join(', ')}${open.length > 4 ? '…' : ''}` : 'Week done')}
-    ${progRow('3-day minimum, this week', `${minDone} of 3 · ${Math.round(minDone / 3 * 100)}%`, minDone / 3 * 100, '#3B82F6',
+    ${progRow('3-day minimum, this week', `${minDone} of 3 · ${Math.round(minDone / 3 * 100)}%`, minDone / 3 * 100, 'var(--accent)',
       minDone === 3 ? 'Covered — anything else is a bonus' : `Next: ${next.join(', ')}`)}
-    ${progRow('Consistent weeks in a row', `${Math.min(cw, 8)} of 8 · ${Math.round(Math.min(cw, 8) / 8 * 100)}%`, cw / 8 * 100, '#E2572B',
+    ${progRow('Consistent weeks in a row', `${Math.min(cw, 8)} of 8 · ${Math.round(Math.min(cw, 8) / 8 * 100)}%`, cw / 8 * 100, 'var(--accent)',
       cw >= 8 ? 'Two months without a crash — consistency is paying off' : 'Weeks with 3+ sessions. Eight straight is the target')}
   ${srcLine('Plan + Garmin')}</div>`;
 }
@@ -2284,36 +2430,18 @@ function heroWeek() {
   const diff = cur.mins - paceAvg;
   const sportsUsed = Object.keys(SPORTS).filter(sp => shown.some(w => byWeek[w].sport[sp]));
 
-  // chart
-  const W = 620, H = 120, padB = 20;
-  const max = Math.max(1, avg8, ...shown.map(w => byWeek[w].mins));
-  const bw = W / shown.length;
-  const y = v => H - padB - v / max * (H - padB - 10);
-  let svg = '';
-  shown.forEach((w, i) => {
-    let acc = 0; const x = i * bw + bw * 0.14, bwid = bw * 0.72;
-    sportsUsed.forEach((sp, k) => {
-      const v = byWeek[w].sport[sp] || 0; if (!v) return;
-      const y1 = y(acc + v), y0 = y(acc);
-      svg += `<rect x="${x.toFixed(1)}" y="${y1.toFixed(1)}" width="${bwid.toFixed(1)}" height="${Math.max(0.5, y0 - y1 - 1).toFixed(1)}" rx="2" fill="${SPORTS[sp].color}" fill-opacity=".5"/>`;
-      acc += v;
-    });
-    const tip = `<b>Week of ${shortDate(w)}</b> · ${hm(byWeek[w].mins)} · ${sportsUsed.filter(sp => byWeek[w].sport[sp]).map(sp => `${SPORTS[sp].label} ${hm(byWeek[w].sport[sp])}`).join(' · ') || 'nothing logged'}`;
-    svg += `<rect class="ch-hit" x="${(i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H - padB}" data-tip="${esc(tip)}"/>`;
-    const isLast = i === shown.length - 1;
-    if (isLast || (i % 3 === 0 && shown.length - 1 - i >= 2))
-      svg += `<text x="${(i * bw + bw / 2).toFixed(1)}" y="${H - 4}" class="ch-x hero-x">${isLast ? 'Now' : shortDate(w)}</text>`;
-  });
-  svg += `<line x1="0" x2="${W}" y1="${y(avg8).toFixed(1)}" y2="${y(avg8).toFixed(1)}" class="ch-target"/>`;
-  svg += `<text x="${W - 2}" y="${(y(avg8) - 5).toFixed(1)}" class="ch-x hero-x" text-anchor="end" style="text-anchor:end">8-wk avg</text>`;
+  const bars = shown.map((w, i) => ({
+    label: i === shown.length - 1 ? 'Now' : shortDate(w),
+    tip: `<b>Week of ${shortDate(w)}</b> · ${hm(byWeek[w].mins)} · ${sportsUsed.filter(sp => byWeek[w].sport[sp]).map(sp => `${SPORTS[sp].label} ${hm(byWeek[w].sport[sp])}`).join(' · ') || 'nothing logged'}`,
+    segs: sportsUsed.map(sp => ({ v: byWeek[w].sport[sp] || 0, color: SPORTS[sp].color })) }));
 
   return `
   <div class="hero">
     <div class="hero-k">Training time · this week</div>
     <div class="hero-big">${hm(cur.mins)}<small>hrs</small></div>
     <div class="hero-delta"><span class="${diff >= 0 ? 'good' : 'bad'}">${diff >= 0 ? '▲' : '▼'} ${hm(Math.abs(diff))}</span> vs. your usual pace (8-week average ${hm(avg8)}) · week so far (${todayShort()})</div>
-    <div class="hero-legend">${sportsUsed.filter(sp => cur.sport[sp]).map(sp => `<span><i style="background:${SPORTS[sp].color}"></i>${SPORTS[sp].label} ${hm(cur.sport[sp])}</span>`).join('') || '<span>Nothing logged yet this week</span>'}</div>
-    <div class="ch hero-ch"><div class="ch-read"></div><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px">${svg}</svg></div>
+    <div class="hero-legend">${sportsUsed.map(sp => `<span><i style="background:${SPORTS[sp].color}"></i>${SPORTS[sp].label}${cur.sport[sp] ? ' ' + hm(cur.sport[sp]) : ''}</span>`).join('') || '<span>Nothing logged yet</span>'}</div>
+    ${barChart({ bars, minutes: true, target: avg8, height: 130, read: 'Last 12 weeks. Dashed line: 8-week average.' })}
   ${srcLine('Garmin activities')}</div>`;
 }
 
@@ -2390,7 +2518,7 @@ function renderDesktop(latest, sorted) {
   const upd = garminReady() ? new Date(state.garmin.generated).toLocaleString('en-US', { month: 'short', day: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
   const top = `
     <div class="d-head">
-      <div><b>${(GOAL.name || 'My').toUpperCase()}</b><span>·</span>TRAINING DASHBOARD</div>
+      <div><b>${GOAL.name ? esc(GOAL.name) : 'Training dashboard'}</b></div>
       <div class="d-head-r">${upd ? `Updated ${upd}` : ''}
         ${garminReady() ? `<button class="m-icon ${garminRefreshing ? 'spin' : ''}" onclick="refreshGarmin()" title="Refresh Garmin">${IC.refresh}</button>` : ''}
         <button class="m-icon" onclick="setView('phone')" title="Phone view"><svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="11" y1="18" x2="13" y2="18"/></svg></button>
@@ -2405,9 +2533,9 @@ function renderDesktop(latest, sorted) {
     <div class="d-heroes">${heroTrainingFor()}${heroWeek()}</div>
     ${yourNumbers()}
     <div class="d-cols">
-      <div><div class="sec-k">Today</div>${mToday()}${thisWeekTable()}</div>
-      <div><div class="sec-k">Plan</div>${mPlan()}</div>
-      <div>${trainCharts()}<div class="sec-k">Recovery</div>${mRecover()}</div>
+      <div><div class="sec-k">Today</div>${mToday()}</div>
+      <div><div class="sec-k">Plan</div>${mPlan()}${trainCharts()}</div>
+      <div><div class="sec-k">Recovery</div>${mRecover()}${thisWeekTable()}</div>
     </div>
   </div>`;
 }
@@ -2441,6 +2569,7 @@ function pendingDates() {
 }
 async function pushDay(date) {
   if (!state.athleteId || !state.apiKey) return false;
+  if (!state.ivLive) return false;   // stays pending until fresh notes are loaded
   const rec = (state.wellness || []).find(x => x.id === date);
   const keep = String(rec?.comments || '').split('\n').filter(l => l.trim() && !DAY_PREFIXES.some(p => l.startsWith(p)));
   const lines = DAY_PREFIXES.map(p => dayLine(date, p)).filter(Boolean);
@@ -2689,7 +2818,7 @@ function mToday() {
     { k: 'Load', tab: 'train', p: loadPill, v: ratio != null ? ratio.toFixed(2) : '—',
       viz: `<div class="t-gauge"><i style="width:${Math.min(100, (ratio || 0) / 1.6 * 100)}%"></i><b style="left:${1.3 / 1.6 * 100}%"></b></div>`, src: 'Garmin load · cap 1.3' },
     { k: 'Plan', tab: 'plan', p: pill(`Week ${st.week}`), v: `${st.done}<small>/${st.planned}</small>`,
-      viz: `<div class="t-segs">${st.sessions.map(x => `<i class="${x.done ? 'on' : ''}"></i>`).join('')}</div>`, src: `Watch · ${hm(st.doneMins)} done` },
+      viz: `<div class="t-segs">${Array.from({ length: st.planned }, (_, i) => `<i class="${i < st.done ? 'on' : ''}"></i>`).join('')}</div>`, src: `Watch · ${hm(st.doneMins)} done` },
   ];
   const minCats = [['lower', 'Lower'], ['upper', 'Upper'], ['cardio', 'Cardio']];
   const minDone = minCats.filter(([c]) => cov[c]).length;
@@ -2702,7 +2831,7 @@ function mToday() {
 
   return `
   ${!garminReady() ? renderGarminCard() : ''}
-  ${state.ivError ? `<div class="m-warn">Intervals.icu is unreachable (${esc(state.ivError)}). Garmin data is live; the plan, run analysis and lift history will catch up when it's back. <a href="#" onclick="clearCredentials();return false;">Reset login</a></div>` : ''}
+  ${state.ivError && state.ivSavedAt && !state.ivLive && !/ 40[13] /.test(state.ivError) ? `<div class="m-warn">Can’t reach Intervals.icu. Showing the copy saved ${new Date(state.ivSavedAt).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}. Anything you log is saved on this device and syncs when you’re back online.</div>` : state.ivError ? `<div class="m-warn">Intervals.icu is unreachable (${esc(state.ivError)}). Garmin data is live; the plan, run analysis and lift history will catch up when it's back. <a href="#" onclick="clearCredentials();return false;">Reset login</a></div>` : ''}
   ${(dow === 0 || dow === 1) ? review : ''}
   <div class="card m-call">
     <div class="m-row"><div class="card-title">Coach's call</div>${pill(LVL[0], LVL[1])}</div>
@@ -2806,13 +2935,13 @@ function trainCharts() {
   const roll = (w, key) => { const i = weeks.indexOf(w); const prev = weeks.slice(Math.max(0, i - 4), i).map(x => byWeek[x][key]); return prev.length ? prev.reduce((a, b) => a + b, 0) / prev.length : null; };
   const acwr = garminAcwr(g);
   const wz = watchZones();
-  const zc = ['#52525B', '#22C55E', '#EAB308', '#F97316', '#EF4444'];
+  const zc = ['#3A66C4', '#7FA8FF', '#A8501F', '#E8743A', '#FFB48A'];   // easy = blue, hard = orange
   const zBars = shown.map(w => { const z = endu[w].z, tot = z.reduce((a, b) => a + b, 0); return { label: shortDate(w), tip: `<b>Week of ${shortDate(w)}</b> · run + bike · ${tot ? Math.round((z[0] + z[1]) / tot * 100) : 0}% in Z1–2 · ${z.map((m, i) => `Z${i + 1} ${Math.round(m)}m`).join(' · ')}`, segs: z.map((m, i) => ({ v: m, color: zc[i] })) }; });
   const zNow = endu[shown[shown.length - 1]].z, zTot = zNow.reduce((a, b) => a + b, 0), easy = zTot ? Math.round((zNow[0] + zNow[1]) / zTot * 100) : null;
   const zoneMismatch = wz[2] && Math.abs(wz[2] - Z2_CAP) > 3;
   const zTake = easy == null ? takeaway('neutral', 'No runs or rides with heart rate this week yet.') : easy >= 75 ? takeaway('good', `${easy}% of run and ride time in Zones 1–2. That's how the aerobic base gets built.`) : takeaway('warn', `Only ${easy}% of run and ride time in Zones 1–2. Aim for 80% — HR under ${Z2_CAP}.`);
   const loadBars = shown.map(w => ({ label: shortDate(w), tip: `<b>Week of ${shortDate(w)}</b> · total ${Math.round(byWeek[w].load)} · endurance ${Math.round(endu[w].load)} · other ${Math.round(byWeek[w].load - endu[w].load)}`,
-    segs: [{ v: endu[w].load, color: w === shown[shown.length - 1] ? 'var(--accent)' : '#3A5BB8' }, { v: Math.max(0, byWeek[w].load - endu[w].load), color: '#3F3F46' }] }));
+    segs: [{ v: endu[w].load, color: w === shown[shown.length - 1] ? 'var(--accent)' : '#3A5BB8' }, { v: Math.max(0, byWeek[w].load - endu[w].load), color: '#52525B' }] }));
   const loadTake = !acwr ? '' : acwr.ratio > 1.3 ? takeaway('bad', `Ratio ${acwr.ratio.toFixed(2)} — over the 1.3 guardrail. Hold or cut volume.`) : acwr.ratio < 0.8 ? takeaway('neutral', `Ratio ${acwr.ratio.toFixed(2)} — under-loaded. Safe to add a session.`) : takeaway('good', `Ratio ${acwr.ratio.toFixed(2)} — in the build zone (0.8–1.3).`);
   const recent = [...g.acts].sort((a, b) => String(b.t).localeCompare(String(a.t))).slice(0, 8);
   return `
@@ -2820,7 +2949,7 @@ function trainCharts() {
   <div class="card m-card">
     <div class="card-title">Run + ride heart-rate zones</div>
     ${zTake}
-    ${barChart({ bars: zBars, read: zBars[zBars.length - 1].tip, height: 120 })}
+    ${barChart({ bars: zBars, minutes: true, read: zBars[zBars.length - 1].tip, height: 120 })}
     ${legend(zc.map((c, i) => [c, `Z${i + 1} ${i < 4 ? `${wz[i]}–${wz[i + 1]}` : `${wz[4]}+`}`]))}
     ${srcLine('Garmin activities · run + ride')}
     ${zoneMismatch ? `<div class="g-s" style="margin-top:8px">Your watch's Zone 2 tops out at ${wz[2]}, but your cap is ${Z2_CAP}. Set Zone 2's top to ${Z2_CAP} in Garmin Connect (Settings → Heart Rate Zones) so the watch and this page agree.</div>` : ''}
@@ -2830,7 +2959,7 @@ function trainCharts() {
     <div class="card-title">Training load · Garmin</div>
     ${loadTake}
     ${barChart({ bars: loadBars, line: shown.map(w => roll(w, 'load')), read: loadBars[loadBars.length - 1].tip, height: 110 })}
-    ${legend([['var(--accent)', 'Endurance (run, bike, paddle)'], ['#3F3F46', 'Strength, surf, moto, other']])}
+    ${legend([['var(--accent)', 'Endurance (run, bike, paddle)'], ['#52525B', 'Strength, moto, other'], ['transparent;border-top:2px dashed #A1A1AA;border-radius:0;height:0;vertical-align:3px', 'Average of the 4 weeks before']])}
     <div class="g-s" style="margin-top:6px">Garmin load comes from heart rate, so adrenaline-heavy sessions like dirt bike read high. Treat the ratio as a warning light, not a rule.</div>
     ${srcLine('Garmin training load')}
   </div>
@@ -2905,7 +3034,7 @@ function renderRunMechanics() {
     </div>
     ${takes.join('')}
     <div class="g-row-title" style="margin-top:6px"><span>Climb cadence per run</span><span>dashed = ${target ?? '—'} (flat − 5%)</span></div>
-    ${lineChart({ points: cadPts, color: 'var(--orange)', target: target, read: cadPts[cadPts.length - 1].tip, height: 110 })}
+    ${lineChart({ points: cadPts, target: target, targetLabel: 'target', read: cadPts[cadPts.length - 1].tip, height: 110 })}
     <div class="g-s" style="margin-top:6px">Last run ${shortDate(lastRun.date)}: ${lastRun.mins} min, flat ${lastRun.cadFlat ?? '—'} spm, climbs ${lastRun.cadClimb ?? '—'} spm. Averages use the last 5 runs.</div>
   ${srcLine('Intervals.icu run streams')}</div>`;
 }
@@ -2978,12 +3107,12 @@ const RUN_BLOCK = [
 ];
 const MTB_LONG = [75, 90, 100, 60, 105, 110, 120, 75];
 const PLAN_SPORTS = {
-  lower: { label: 'Lower',         color: '#E2572B', max: 2 },
-  upper: { label: 'Upper',         color: '#FB923C', max: 3 },
-  run:   { label: 'Run',           color: '#3B82F6', max: 3 },
-  mtb:   { label: 'MTB',           color: '#8B5CF6', max: 2 },
-  surf:  { label: 'Surf / paddle', color: '#14B8A6', max: 3 },
-  moto:  { label: 'Dirt bike',     color: '#EAB308', max: 2 },
+  lower: { label: 'Lower',         color: '#F36D38', max: 2 },
+  upper: { label: 'Upper',         color: '#FFB48A', max: 3 },
+  run:   { label: 'Run',           color: '#1F6FC8', max: 3 },
+  mtb:   { label: 'MTB',           color: '#A078FA', max: 2 },
+  surf:  { label: 'Surf / paddle', color: '#01B097', max: 3 },
+  moto:  { label: 'Dirt bike',     color: '#8A6508', max: 2 },
 };
 const SPORT_ORDER = ['lower', 'upper', 'run', 'mtb', 'surf', 'moto'];
 const MIX_DEFAULT = { lower: 1, upper: 2, run: 1, mtb: 0, surf: 0, moto: 0 };   // rides, surfs and moto still count as bonus sessions when recorded
@@ -2992,7 +3121,7 @@ const TYPES = {
   upperA:    { sport: 'upper', label: 'Upper A',         tag: 'upper',      why: 'Incline press and rows lead, biceps finish.' },
   upperB:    { sport: 'upper', label: 'Upper B',         tag: 'upper',      why: 'Incline press and weighted pull-ups lead, biceps finish.' },
   easy:      { sport: 'run',   label: 'Easy run',        tag: 'easy',       color: '#22C55E', why: 'Aerobic base. Conversational, nasal-breathing pace.' },
-  long:      { sport: 'run',   label: 'Long run',        tag: 'long',       color: '#3B82F6', why: 'Time on feet in Zone 2 builds the engine.' },
+  long:      { sport: 'run',   label: 'Long run',        tag: 'long',       color: '#1F6FC8', why: 'Time on feet in Zone 2 builds the engine.' },
   hills:     { sport: 'run',   label: 'Hill cadence',    tag: 'hills',      color: '#F26B3A', why: 'Short, quick steps uphill — fixes the climb-cadence collapse.' },
   tempo:     { sport: 'run',   label: 'Tempo run',       tag: 'tempo',      color: '#EAB308', why: 'Controlled Zone 3. Comfortably hard, never a race.' },
   test:      { sport: 'run',   label: 'Z2 check',        tag: 'test',       color: '#A78BFA', why: 'Steady 145 bpm on a flat loop — the pace you hold is your aerobic fitness number.' },
@@ -3010,7 +3139,7 @@ const sameType = (sessType, t) => sessType === t || (t === 'upper' && TYPES[sess
 const QUALITY = ['hills', 'tempo', 'test', 'rideClimb'];
 const isQuality = t => QUALITY.includes(t);
 const HARD = ['lower', 'hills', 'tempo', 'rideClimb', 'moto'];
-const ACT_COLORS = { run: '#3B82F6', mtb: '#8B5CF6', surf: '#14B8A6', moto: '#EAB308', strength: '#E2572B' };
+const ACT_COLORS = { run: '#1F6FC8', mtb: '#A078FA', surf: '#01B097', moto: '#8A6508', strength: '#F36D38' };
 const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return isoLocal(d); };
 const fmtMin = m => m < 1 ? `${Math.round(m * 60)} s` : `${Math.round(m)} min`;
 const fmtPace = s => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
@@ -3041,7 +3170,7 @@ function getPlan() {
     val = loc && loc.start ? { start: loc.start, mix: { ...MIX_DEFAULT, ...loc.mix } } : { start: localStorage.getItem('runBlockStart') || mondayOf(todayIso), mix: { ...MIX_DEFAULT } };
     if (!loc) localStorage.setItem('plan_local', JSON.stringify(val));
     // first run anywhere: write it to the synced log once so every device agrees
-    if (!planSeeded && state.loaded && !state.ivError && state.athleteId) { planSeeded = true; setTimeout(() => savePlan(val), 0); }
+    if (!planSeeded && state.loaded && state.ivLive && !state.ivError && state.athleteId) { planSeeded = true; setTimeout(() => savePlan(val), 0); }
   }
   planCache = { key, val };
   return val;
@@ -3505,13 +3634,13 @@ function planOverview() {
   const cur = planWeek();
   const blockStart = addDays(cur.start, -7 * cur.idx);
   const weeks = BLOCK.map((_, i) => planWeekStatus(planWeek(addDays(blockStart, 7 * i))));
-  const W = 340, H = 130, padB = 18, padT = 8;
   const max = Math.max(60, ...weeks.map(w => Math.max(w.planMins, w.doneMins)));
-  const bw = W / weeks.length;
+  const draw = (W, H) => {
+  const padB = 18, padT = 8, tk = minTicks(0, max), L = chGutter(tk.map(fmtHours)), bw = (W - L) / weeks.length;
   const y = v => H - padB - v / max * (H - padB - padT);
-  let svg = '';
+  let svg = chGrid(tk, y, W, L, fmtHours);
   weeks.forEach((w, i) => {
-    const x = i * bw + bw * 0.18, wd = bw * 0.64, future = w.start > todayIso, isCur = i === cur.idx;
+    const wd = Math.min(32, bw * 0.64), x = L + i * bw + (bw - wd) / 2, future = w.start > todayIso, isCur = i === cur.idx;
     svg += `<rect x="${x.toFixed(1)}" y="${y(w.planMins).toFixed(1)}" width="${wd.toFixed(1)}" height="${(H - padB - y(w.planMins)).toFixed(1)}" rx="3" class="rp-plan${w.deload ? ' dl' : ''}${isCur ? ' cur' : ''}"/>`;
     if (!future) {
       let acc = 0;
@@ -3522,9 +3651,10 @@ function planOverview() {
       });
     }
     const tip = `<b>Week ${i + 1} · ${w.focus}</b> · ${shortDate(w.start)} · plan ${hm(w.planMins)}, lifts ${w.scheme.sets}×${w.scheme.reps}${future ? '' : ` · done ${w.done}/${w.planned} sessions, ${hm(w.doneMins)}`}`;
-    svg += `<rect class="ch-hit" x="${(i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H - padB}" data-tip="${esc(tip)}"/>`;
-    svg += `<text x="${(i * bw + bw / 2).toFixed(1)}" y="${H - 4}" class="ch-x" style="${isCur ? 'fill:var(--accent);font-weight:700' : ''}">${w.deload ? 'D' : 'W' + (i + 1)}</text>`;
+    svg += `<rect class="ch-hit" x="${(L + i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H - padB}" data-tip="${esc(tip)}"/>`;
+    svg += `<text x="${(L + i * bw + bw / 2).toFixed(1)}" y="${H - 4}" class="ch-x" style="${isCur ? 'fill:var(--accent);font-weight:700' : ''}">${w.deload ? 'Easy' : 'W' + (i + 1)}</text>`;
   });
+  return svg; };
   const past = weeks.filter(w => w.end < todayIso);
   const pd = past.reduce((s, w) => s + w.done, 0), pp = past.reduce((s, w) => s + w.planned, 0);
   const take = !past.length ? takeaway('neutral', `Week ${cur.week} of ${BLOCK.length}. Volume and lift loads climb for three weeks, then a deload; weeks 4 and 8 are easy.`)
@@ -3533,7 +3663,7 @@ function planOverview() {
   return `<div class="card m-card">
     <div class="m-row"><div class="card-title">Plan overview · block ${cur.block}</div><div class="card-meta">${shortDate(blockStart)} – ${shortDate(addDays(blockStart, 7 * BLOCK.length - 1))}</div></div>
     ${take}
-    <div class="ch"><div class="ch-read"><b>Week ${cur.week} · ${weeks[cur.idx].focus}</b> · tap a week</div><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px">${svg}</svg></div>
+    ${chart(134, `<b>Week ${cur.week} · ${weeks[cur.idx].focus}</b> · tap a week`, draw)}
     ${legend([['transparent;border:1.5px solid var(--text-dim)', 'Planned'], [ACT_COLORS.strength, 'Lift'], [ACT_COLORS.run, 'Run'], [ACT_COLORS.mtb, 'MTB'], [ACT_COLORS.surf, 'Surf'], [ACT_COLORS.moto, 'Moto']])}
     <div class="g-s" style="margin-top:8px">After week 8 a new block starts ~10% longer on runs and rides; lifts restart at 3×10 with heavier weights.</div>
   ${srcLine('Plan + Garmin activities')}</div>`;
@@ -3604,7 +3734,7 @@ function aeroCard() {
   return `<div class="card m-card">
     <div class="m-row"><div class="card-title">Zone 2 pace</div><div class="card-meta">up = faster</div></div>
     ${take}
-    ${lineChart({ points: pts, color: 'var(--accent)', read: pts[pts.length - 1].tip, height: 100 })}
+    ${lineChart({ points: pts, yf: v => fmtPace(-v), read: pts[pts.length - 1].tip, height: 100 })}
     <div class="g-s" style="margin-top:6px">Pace on flat ground while HR is 140–152. With no race on the calendar, this is your running fitness number.</div>
   ${srcLine('Intervals.icu run streams')}</div>`;
 }
@@ -3702,6 +3832,7 @@ migrateLocalLogs();
 
 fetchData();
 loadBrief();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn('Offline mode unavailable:', e.message));
 </script>
 </body>
 </html>
